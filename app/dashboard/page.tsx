@@ -16,8 +16,21 @@ export default function DashboardPage() {
   const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [message, setMessage] = useState("");
-  const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadProgressMap, setUploadProgressMap] = useState<
+    Record<string, number>
+  >({});
   const [dragActive, setDragActive] = useState(false);
+
+  const getFileKey = (targetFile: File) =>
+    `${targetFile.name}-${targetFile.lastModified}`;
+
+  const updateProgressForFile = (targetFile: File, progress: number) => {
+    const fileKey = getFileKey(targetFile);
+    setUploadProgressMap((prev) => ({
+      ...prev,
+      [fileKey]: progress,
+    }));
+  };
 
   // 接收名为e参数，类为型 React.ChangeEvent<HTMLInputElement> 的事件处理函数, 就是文件输入框的change事件
   const addPendingFiles = (files: FileList | null) => {
@@ -28,7 +41,6 @@ export default function DashboardPage() {
       const updated = [...prev, ...incoming];
       setFile(updated[0] ?? null);
       setMessage(""); // 清除旧消息
-      setUploadProgress(0); // 重置进度
       return updated;
     });
   };
@@ -58,12 +70,20 @@ export default function DashboardPage() {
 
   const handleRemoveFile = (index: number) => {
     setPendingFiles((prev) => {
+      const targetFile = prev[index];
       const updated = prev.filter((_, idx) => idx !== index);
       const nextFile = updated[0] ?? null;
       setFile(nextFile);
       if (!nextFile) {
-        setUploadProgress(0);
         setMessage("");
+      }
+      if (targetFile) {
+        const fileKey = getFileKey(targetFile);
+        setUploadProgressMap((progress) => {
+          const next = { ...progress };
+          delete next[fileKey];
+          return next;
+        });
       }
       return updated;
     });
@@ -73,59 +93,68 @@ export default function DashboardPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault(); // 阻止表单默认提交行为, 如果没有的话浏览器会刷新页面并向服务器发送GET/POST请求，在单页应用中，这会导致页面属性，丢失状态
 
-    if (!file) {
+    if (pendingFiles.length === 0) {
       setMessage("请先选择一个文件。");
       return;
     }
 
     setIsLoading(true);
     setMessage("正在上传...");
-    setUploadProgress(0);
+    setUploadProgressMap((prev) => {
+      const updated = { ...prev };
+      pendingFiles.forEach((pendingFile) => {
+        const fileKey = getFileKey(pendingFile);
+        updated[fileKey] = 0;
+      });
+      return updated;
+    });
 
     try {
-      // 调用我们自己的 API 来获取预签名 URL
-      const presignedUrlResponse = await fetch("/api/upload", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          filename: file.name,
-          contentType: file.type,
-        }),
-      });
+      for (const pendingFile of pendingFiles) {
+        setMessage(`正在上传 ${pendingFile.name}...`);
+        // 调用我们自己的 API 来获取预签名 URL
+        const presignedUrlResponse = await fetch("/api/upload", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            filename: pendingFile.name,
+            contentType: pendingFile.type,
+          }),
+        });
 
-      if (!presignedUrlResponse.ok) {
-        const error = await presignedUrlResponse.json();
-        throw new Error(`获取 URL 失败: ${error.error}`);
+        if (!presignedUrlResponse.ok) {
+          const error = await presignedUrlResponse.json();
+          throw new Error(`获取 URL 失败: ${error.error}`);
+        }
+
+        const { url, key } = await presignedUrlResponse.json();
+
+        // 通过预签名URL 直接将文件PUT
+        // 使用 axios 替代 fetch 以支持上传进度追踪
+        await axios.put(url, pendingFile, {
+          headers: {
+            "Content-Type": pendingFile.type,
+          },
+          onUploadProgress: (progressEvent) => {
+            if (progressEvent.total) {
+              const percentCompleted = Math.round(
+                (progressEvent.loaded * 100) / progressEvent.total
+              );
+              updateProgressForFile(pendingFile, percentCompleted);
+            }
+          },
+        });
+
+        // 成功！
+        updateProgressForFile(pendingFile, 100);
+        setMessage(`文件上传成功！Key: ${key}`);
       }
-
-      const { url, key } = await presignedUrlResponse.json();
-
-      // 通过预签名URL 直接将文件PUT
-      // 使用 axios 替代 fetch 以支持上传进度追踪
-      await axios.put(url, file, {
-        headers: {
-          "Content-Type": file.type,
-        },
-        onUploadProgress: (progressEvent) => {
-          if (progressEvent.total) {
-            const percentCompleted = Math.round(
-              (progressEvent.loaded * 100) / progressEvent.total
-            );
-            setUploadProgress(percentCompleted);
-          }
-        },
-      });
-
-      // 成功！
-      setMessage(`文件上传成功！Key: ${key}`);
-      setPendingFiles((prev) => {
-        const [, ...rest] = prev;
-        setFile(rest[0] ?? null); // 清空当前文件选择，保持列表同步
-        return rest;
-      });
-      setUploadProgress(0); // 上传完成后重置进度条（可选，或者保留显示100%）
+      setMessage("所有文件上传成功！");
+      setPendingFiles([]);
+      setFile(null);
+      setUploadProgressMap({});
     } catch (error: unknown) {
       console.error("上传失败:", error);
       setMessage(
@@ -227,49 +256,58 @@ export default function DashboardPage() {
                   待上传文件
                 </h3>
                 <ul className="space-y-2">
-                  {pendingFiles.map((pendingFile, index) => (
-                    <li
-                      key={`${pendingFile.name}-${pendingFile.lastModified}-${index}`}
-                      className="flex items-center justify-between rounded-lg border border-gray-200 bg-white px-3 py-2 shadow-sm"
-                    >
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-medium text-gray-800">
-                          {pendingFile.name}
-                        </p>
-                        <p className="text-xs text-gray-500">
-                          {(pendingFile.size / 1024).toFixed(1)} KB
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveFile(index)}
-                        disabled={isLoading}
-                        className="cursor-pointer rounded-md border border-red-500 px-3 py-1 text-xs font-semibold text-red-600 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:border-gray-300 disabled:text-gray-400"
-                      >
-                        取消
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-            )}
+                  {pendingFiles.map((pendingFile, index) => {
+                    const fileKey = getFileKey(pendingFile);
+                    const fileProgress = uploadProgressMap[fileKey];
+                    const showProgress =
+                      isLoading && fileProgress !== undefined;
 
-            {/* 进度条 */}
-            {isLoading && uploadProgress > 0 && (
-              <div className="w-full bg-gray-200 rounded-full h-2.5 dark:bg-gray-700">
-                <div
-                  className="bg-indigo-600 h-2.5 rounded-full transition-all duration-300 ease-in-out"
-                  style={{ width: `${uploadProgress}%` }}
-                ></div>
-                <p className="text-xs text-gray-500 mt-1 text-right">
-                  {uploadProgress}%
-                </p>
+                    return (
+                      <li
+                        key={`${pendingFile.name}-${pendingFile.lastModified}-${index}`}
+                        className="rounded-lg border border-gray-200 bg-white px-3 py-2 shadow-sm"
+                      >
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-medium text-gray-800">
+                              {pendingFile.name}
+                            </p>
+                            <p className="text-xs text-gray-500">
+                              {(pendingFile.size / 1024).toFixed(1)} KB
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveFile(index)}
+                            disabled={isLoading}
+                            className="cursor-pointer rounded-md border border-red-500 px-3 py-1 text-xs font-semibold text-red-600 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:border-gray-300 disabled:text-gray-400"
+                          >
+                            取消
+                          </button>
+                        </div>
+                        {showProgress && (
+                          <div className="mt-2">
+                            <div className="w-full rounded-full bg-gray-200">
+                              <div
+                                className="h-2 rounded-full bg-indigo-600 transition-all duration-300 ease-in-out"
+                                style={{ width: `${fileProgress}%` }}
+                              ></div>
+                            </div>
+                            <p className="mt-1 text-right text-xs text-gray-500">
+                              {fileProgress ?? 0}%
+                            </p>
+                          </div>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
               </div>
             )}
 
             <button
               type="submit"
-              disabled={isLoading || !file}
+              disabled={isLoading || pendingFiles.length === 0}
               className=" cursor-pointer w-full px-4 py-3 font-semibold text-white bg-indigo-600 rounded-lg shadow-md
                 hover:bg-indigo-700
                 focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:ring-opacity-50

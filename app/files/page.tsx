@@ -3,7 +3,6 @@
 import React, { useState, useEffect } from "react";
 import { useSession } from "next-auth/react";
 import { useRouter } from "next/navigation";
-import { formatBytes } from "@/lib/formatBytes";
 import { FileItem } from "@/app/types/file";
 import { useFileOperations } from "@/app/hooks/useFileOperations";
 import { FileTableRow } from "./components/FileTableRow";
