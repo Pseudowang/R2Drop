@@ -13,19 +13,28 @@ export default function DashboardPage() {
   // setFile 不仅是设置一个值，还会触发组件重新渲染
   // 并且只存储 File 对象或者null，File 是浏览器内置的类型，表示用户选择的文件, file.name file.size file.type 等属性可用
   const [file, setFile] = useState<File | null>(null);
+  const [pendingFiles, setPendingFiles] = useState<File[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [message, setMessage] = useState("");
   const [uploadProgress, setUploadProgress] = useState(0);
   const [dragActive, setDragActive] = useState(false);
 
   // 接收名为e参数，类为型 React.ChangeEvent<HTMLInputElement> 的事件处理函数, 就是文件输入框的change事件
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      // 如果用户选择了文件，更新状态
-      setFile(e.target.files[0]);
+  const addPendingFiles = (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+
+    setPendingFiles((prev) => {
+      const incoming = Array.from(files);
+      const updated = [...prev, ...incoming];
+      setFile(updated[0] ?? null);
       setMessage(""); // 清除旧消息
       setUploadProgress(0); // 重置进度
-    }
+      return updated;
+    });
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    addPendingFiles(e.target.files);
   };
 
   // 处理拖拽事件
@@ -44,11 +53,20 @@ export default function DashboardPage() {
     e.preventDefault();
     e.stopPropagation();
     setDragActive(false);
-    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
-      setFile(e.dataTransfer.files[0]);
-      setMessage("");
-      setUploadProgress(0);
-    }
+    addPendingFiles(e.dataTransfer.files);
+  };
+
+  const handleRemoveFile = (index: number) => {
+    setPendingFiles((prev) => {
+      const updated = prev.filter((_, idx) => idx !== index);
+      const nextFile = updated[0] ?? null;
+      setFile(nextFile);
+      if (!nextFile) {
+        setUploadProgress(0);
+        setMessage("");
+      }
+      return updated;
+    });
   };
 
   // 描述 HTML 表单的 onSubmit 事件处理函数
@@ -102,7 +120,11 @@ export default function DashboardPage() {
 
       // 成功！
       setMessage(`文件上传成功！Key: ${key}`);
-      setFile(null); // 清空文件选择
+      setPendingFiles((prev) => {
+        const [, ...rest] = prev;
+        setFile(rest[0] ?? null); // 清空当前文件选择，保持列表同步
+        return rest;
+      });
       setUploadProgress(0); // 上传完成后重置进度条（可选，或者保留显示100%）
     } catch (error: unknown) {
       console.error("上传失败:", error);
@@ -182,17 +204,55 @@ export default function DashboardPage() {
                   <span className="font-semibold">点击上传</span> 或拖拽文件到这里
                 </p>
                 <p className="text-xs text-gray-500">
-                  {file ? `已选择: ${file.name}` : "支持任意文件类型"}
+                  {pendingFiles.length > 0
+                    ? `待上传 ${pendingFiles.length} 个文件，当前选择: ${
+                        file?.name ?? "未选择"
+                      }`
+                    : "支持任意文件类型"}
                 </p>
               </div>
               <input
                 id="file-upload"
                 type="file"
+                multiple
                 onChange={handleFileChange}
                 disabled={isLoading}
                 className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
               />
             </div>
+
+            {pendingFiles.length > 0 && (
+              <div className="space-y-2">
+                <h3 className="text-sm font-semibold text-gray-700">
+                  待上传文件
+                </h3>
+                <ul className="space-y-2">
+                  {pendingFiles.map((pendingFile, index) => (
+                    <li
+                      key={`${pendingFile.name}-${pendingFile.lastModified}-${index}`}
+                      className="flex items-center justify-between rounded-lg border border-gray-200 bg-white px-3 py-2 shadow-sm"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-medium text-gray-800">
+                          {pendingFile.name}
+                        </p>
+                        <p className="text-xs text-gray-500">
+                          {(pendingFile.size / 1024).toFixed(1)} KB
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveFile(index)}
+                        disabled={isLoading}
+                        className="cursor-pointer rounded-md border border-red-500 px-3 py-1 text-xs font-semibold text-red-600 transition-colors hover:bg-red-50 disabled:cursor-not-allowed disabled:border-gray-300 disabled:text-gray-400"
+                      >
+                        取消
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
             {/* 进度条 */}
             {isLoading && uploadProgress > 0 && (
