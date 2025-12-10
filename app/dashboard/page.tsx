@@ -4,6 +4,7 @@
 import { useState } from "react";
 import { useSession, signOut } from "next-auth/react";
 import { useRouter } from "next/navigation";
+import axios from "axios";
 
 export default function DashboardPage() {
   const { data: session, status } = useSession(); // 解构 status 和 data， 并命名 data 为 session
@@ -14,6 +15,8 @@ export default function DashboardPage() {
   const [file, setFile] = useState<File | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [message, setMessage] = useState("");
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [dragActive, setDragActive] = useState(false);
 
   // 接收名为e参数，类为型 React.ChangeEvent<HTMLInputElement> 的事件处理函数, 就是文件输入框的change事件
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -21,6 +24,30 @@ export default function DashboardPage() {
       // 如果用户选择了文件，更新状态
       setFile(e.target.files[0]);
       setMessage(""); // 清除旧消息
+      setUploadProgress(0); // 重置进度
+    }
+  };
+
+  // 处理拖拽事件
+  const handleDrag = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.type === "dragenter" || e.type === "dragover") {
+      setDragActive(true);
+    } else if (e.type === "dragleave") {
+      setDragActive(false);
+    }
+  };
+
+  // 处理放置事件
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setDragActive(false);
+    if (e.dataTransfer.files && e.dataTransfer.files[0]) {
+      setFile(e.dataTransfer.files[0]);
+      setMessage("");
+      setUploadProgress(0);
     }
   };
 
@@ -35,6 +62,7 @@ export default function DashboardPage() {
 
     setIsLoading(true);
     setMessage("正在上传...");
+    setUploadProgress(0);
 
     try {
       // 调用我们自己的 API 来获取预签名 URL
@@ -57,21 +85,25 @@ export default function DashboardPage() {
       const { url, key } = await presignedUrlResponse.json();
 
       // 通过预签名URL 直接将文件PUT
-      const uploadToR2Response = await fetch(url, {
-        method: "PUT",
+      // 使用 axios 替代 fetch 以支持上传进度追踪
+      await axios.put(url, file, {
         headers: {
           "Content-Type": file.type,
         },
-        body: file,
+        onUploadProgress: (progressEvent) => {
+          if (progressEvent.total) {
+            const percentCompleted = Math.round(
+              (progressEvent.loaded * 100) / progressEvent.total
+            );
+            setUploadProgress(percentCompleted);
+          }
+        },
       });
-
-      if (!uploadToR2Response.ok) {
-        throw new Error("上传到 R2 失败。");
-      }
 
       // 成功！
       setMessage(`文件上传成功！Key: ${key}`);
       setFile(null); // 清空文件选择
+      setUploadProgress(0); // 上传完成后重置进度条（可选，或者保留显示100%）
     } catch (error: unknown) {
       console.error("上传失败:", error);
       setMessage(
@@ -115,27 +147,65 @@ export default function DashboardPage() {
             上传新文件
           </h2>
 
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div>
-              <label
-                htmlFor="file-upload"
-                className="block text-sm font-medium text-gray-700 mb-2"
-              >
-                选择文件
-              </label>
+          <form
+            onSubmit={handleSubmit}
+            className="space-y-4"
+            onDragEnter={handleDrag}
+          >
+            <div
+              className={`relative flex flex-col items-center justify-center w-full h-64 border-2 border-dashed rounded-lg cursor-pointer transition-colors duration-300 ${
+                dragActive
+                  ? "border-indigo-600 bg-indigo-50"
+                  : "border-gray-300 bg-gray-50 hover:bg-gray-100"
+              }`}
+              onDragEnter={handleDrag}
+              onDragLeave={handleDrag}
+              onDragOver={handleDrag}
+              onDrop={handleDrop}
+            >
+              <div className="flex flex-col items-center justify-center pt-5 pb-6">
+                <svg
+                  className="w-10 h-10 mb-3 text-gray-400"
+                  fill="none"
+                  stroke="currentColor"
+                  viewBox="0 0 24 24"
+                  xmlns="http://www.w3.org/2000/svg"
+                >
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth="2"
+                    d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12"
+                  ></path>
+                </svg>
+                <p className="mb-2 text-sm text-gray-500">
+                  <span className="font-semibold">点击上传</span> 或拖拽文件到这里
+                </p>
+                <p className="text-xs text-gray-500">
+                  {file ? `已选择: ${file.name}` : "支持任意文件类型"}
+                </p>
+              </div>
               <input
                 id="file-upload"
                 type="file"
                 onChange={handleFileChange}
                 disabled={isLoading}
-                className="block w-full text-sm text-gray-500
-                  file:mr-4 file:py-2 file:px-4
-                  file:rounded-full file:border-0
-                  file:text-sm file:font-semibold
-                  file:bg-indigo-50 file:text-indigo-700
-                  hover:file:bg-indigo-100"
+                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
               />
             </div>
+
+            {/* 进度条 */}
+            {isLoading && uploadProgress > 0 && (
+              <div className="w-full bg-gray-200 rounded-full h-2.5 dark:bg-gray-700">
+                <div
+                  className="bg-indigo-600 h-2.5 rounded-full transition-all duration-300 ease-in-out"
+                  style={{ width: `${uploadProgress}%` }}
+                ></div>
+                <p className="text-xs text-gray-500 mt-1 text-right">
+                  {uploadProgress}%
+                </p>
+              </div>
+            )}
 
             <button
               type="submit"
